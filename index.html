@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>پخش هماهنگ موزیک</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, 'Segoe UI', Tahoma, Vazirmatn, sans-serif;
+    background: linear-gradient(160deg, #10121a 0%, #1c1030 55%, #2a0f3d 100%);
+    color: #f2f0f7;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .card {
+    width: 100%;
+    max-width: 420px;
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 22px;
+    padding: 26px 22px;
+    backdrop-filter: blur(10px);
+  }
+  h1 {
+    font-size: 20px;
+    margin: 0 0 4px;
+    font-weight: 700;
+  }
+  .status {
+    font-size: 13px;
+    color: #b9b3cc;
+    margin-bottom: 20px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: #ff5a5a;
+    display: inline-block;
+  }
+  .dot.connected { background: #4ade80; }
+
+  .track-box {
+    background: rgba(255,255,255,0.05);
+    border-radius: 16px;
+    padding: 18px;
+    margin-bottom: 18px;
+    text-align: center;
+  }
+  .track-name {
+    font-size: 15px;
+    font-weight: 600;
+    margin-bottom: 4px;
+    word-break: break-word;
+  }
+  .track-empty { color: #8a84a0; font-size: 14px; }
+
+  .controls {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 18px;
+    margin: 18px 0 10px;
+  }
+  .play-btn {
+    width: 68px; height: 68px;
+    border-radius: 50%;
+    border: none;
+    background: linear-gradient(135deg, #7c3aed, #c026d3);
+    color: white;
+    font-size: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 6px 20px rgba(124,58,237,0.5);
+  }
+  .play-btn:disabled { opacity: 0.4; box-shadow: none; }
+
+  .seek-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #b9b3cc; }
+  input[type=range] {
+    flex: 1;
+    accent-color: #c026d3;
+  }
+
+  .upload-area {
+    border: 2px dashed rgba(255,255,255,0.2);
+    border-radius: 16px;
+    padding: 18px;
+    text-align: center;
+    margin-top: 14px;
+    cursor: pointer;
+  }
+  .upload-area:active { background: rgba(255,255,255,0.05); }
+  .upload-area input { display: none; }
+  .upload-label { font-size: 13px; color: #cfc9e0; }
+
+  .sync-info {
+    margin-top: 16px;
+    font-size: 11px;
+    color: #74708a;
+    text-align: center;
+  }
+
+  .toast {
+    position: fixed;
+    bottom: 24px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(20,18,30,0.95);
+    border: 1px solid rgba(255,255,255,0.15);
+    padding: 10px 18px;
+    border-radius: 12px;
+    font-size: 13px;
+    opacity: 0;
+    transition: opacity 0.3s;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>🎵 پخش هماهنگ</h1>
+  <div class="status"><span id="dot" class="dot"></span><span id="statusText">در حال اتصال...</span></div>
+
+  <div class="track-box">
+    <div id="trackName" class="track-empty">هنوز آهنگی انتخاب نشده</div>
+  </div>
+
+  <div class="controls">
+    <button id="playBtn" class="play-btn" disabled>▶</button>
+  </div>
+
+  <div class="seek-row">
+    <span id="curTime">0:00</span>
+    <input id="seekBar" type="range" min="0" max="100" value="0" step="0.1">
+    <span id="durTime">0:00</span>
+  </div>
+
+  <label class="upload-area">
+    <div class="upload-label">📤 برای پخش برای همه، یه آهنگ انتخاب کن</div>
+    <input id="fileInput" type="file" accept="audio/*">
+  </label>
+
+  <div class="sync-info" id="syncInfo">در حال هماهنگ‌سازی ساعت با سرور...</div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<audio id="player" preload="auto"></audio>
+
+<script>
+const dot = document.getElementById('dot');
+const statusText = document.getElementById('statusText');
+const trackName = document.getElementById('trackName');
+const playBtn = document.getElementById('playBtn');
+const seekBar = document.getElementById('seekBar');
+const curTime = document.getElementById('curTime');
+const durTime = document.getElementById('durTime');
+const fileInput = document.getElementById('fileInput');
+const syncInfo = document.getElementById('syncInfo');
+const toast = document.getElementById('toast');
+const player = document.getElementById('player');
+
+let ws = null;
+let clockOffset = 0; // serverTime - localTime (ms)
+let currentState = { fileUrl: null, isPlaying: false, position: 0, updatedAt: Date.now() };
+let seeking = false;
+let suppressNextEvent = false;
+
+function showToast(msg) {
+  toast.textContent = msg;
+  toast.classList.add('show');
+  setTimeout(() => toast.classList.remove('show'), 2200);
+}
+
+function fmt(t) {
+  if (!isFinite(t) || t < 0) t = 0;
+  const m = Math.floor(t / 60);
+  const s = Math.floor(t % 60);
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+// --- clock sync via WebSocket ping/pong (a few samples, keep best) ---
+function syncClock(ws) {
+  let best = Infinity;
+  let samples = 0;
+  const maxSamples = 6;
+  function sendPing() {
+    const t0 = Date.now();
+    ws.send(JSON.stringify({ type: 'ping', t0 }));
+  }
+  const handler = (evt) => {
+    const msg = JSON.parse(evt.data);
+    if (msg.type === 'pong') {
+      const t1 = Date.now();
+      const rtt = t1 - msg.t0;
+      if (rtt < best) {
+        best = rtt;
+        // estimate server time at t1, minus half the round trip
+        clockOffset = (msg.serverTime + rtt / 2) - t1;
+      }
+      samples++;
+      syncInfo.textContent = 'هماهنگ‌سازی: ' + Math.round(best) + 'ms تاخیر شبکه';
+      if (samples < maxSamples) {
+        setTimeout(sendPing, 150);
+      } else {
+        ws.removeEventListener('message', handler);
+        syncInfo.textContent = 'آماده — تاخیر شبکه: ' + Math.round(best) + 'ms';
+      }
+    }
+  };
+  ws.addEventListener('message', handler);
+  sendPing();
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(proto + '://' + location.host);
+
+  ws.onopen = () => {
+    dot.classList.add('connected');
+    statusText.textContent = 'متصل به سرور';
+    syncClock(ws);
+  };
+
+  ws.onclose = () => {
+    dot.classList.remove('connected');
+    statusText.textContent = 'اتصال قطع شد، تلاش مجدد...';
+    setTimeout(connect, 1500);
+  };
+
+  ws.onmessage = (evt) => {
+    const msg = JSON.parse(evt.data);
+    if (msg.type === 'track') {
+      applyTrack(msg.state);
+    } else if (msg.type === 'sync') {
+      applySync(msg.state);
+    }
+  };
+}
+
+function applyTrack(state) {
+  currentState = state;
+  if (state.fileUrl) {
+    const wasSrc = player.src;
+    const newSrc = location.origin + state.fileUrl;
+    if (wasSrc !== newSrc) {
+      player.src = newSrc;
+    }
+    trackName.textContent = state.fileName || 'آهنگ در حال پخش';
+    trackName.classList.remove('track-empty');
+    playBtn.disabled = false;
+    showToast('🎶 آهنگ جدید: ' + (state.fileName || ''));
+    applySync(state);
+  } else {
+    trackName.textContent = 'هنوز آهنگی انتخاب نشده';
+    trackName.classList.add('track-empty');
+    playBtn.disabled = true;
+  }
+}
+
+function applySync(state) {
+  currentState = state;
+  playBtn.textContent = state.isPlaying ? '⏸' : '▶';
+
+  if (!player.src) return;
+
+  const doApply = () => {
+    // compute where playback should be *right now* based on server clock
+    const serverNow = Date.now() + clockOffset;
+    const elapsedSincePlay = state.isPlaying ? (serverNow - state.updatedAt) / 1000 : 0;
+    const targetPos = state.position + elapsedSincePlay;
+
+    if (Math.abs(player.currentTime - targetPos) > 0.25) {
+      player.currentTime = Math.max(0, targetPos);
+    }
+    if (state.isPlaying && player.paused) {
+      suppressNextEvent = true;
+      player.play().catch(() => {
+        showToast('برای شروع پخش، دکمه پلی رو لمس کن');
+      });
+    } else if (!state.isPlaying && !player.paused) {
+      suppressNextEvent = true;
+      player.pause();
+    }
+  };
+
+  if (player.readyState >= 1) {
+    doApply();
+  } else {
+    player.addEventListener('loadedmetadata', doApply, { once: true });
+  }
+}
+
+// --- local UI events ---
+playBtn.addEventListener('click', () => {
+  if (!currentState.fileUrl) return;
+  const nowPlaying = !currentState.isPlaying;
+  ws.send(JSON.stringify({
+    type: nowPlaying ? 'play' : 'pause',
+    position: player.currentTime
+  }));
+});
+
+seekBar.addEventListener('input', () => { seeking = true; });
+seekBar.addEventListener('change', () => {
+  const pos = (seekBar.value / 100) * (player.duration || 0);
+  ws.send(JSON.stringify({ type: 'seek', position: pos }));
+  seeking = false;
+});
+
+player.addEventListener('timeupdate', () => {
+  curTime.textContent = fmt(player.currentTime);
+  if (player.duration) {
+    durTime.textContent = fmt(player.duration);
+    if (!seeking) seekBar.value = (player.currentTime / player.duration) * 100;
+  }
+});
+
+fileInput.addEventListener('change', async () => {
+  const file = fileInput.files[0];
+  if (!file) return;
+  showToast('در حال آپلود...');
+  const formData = new FormData();
+  formData.append('audio', file);
+  formData.append('displayName', file.name);
+  try {
+    const res = await fetch('/upload', { method: 'POST', body: formData });
+    const data = await res.json();
+    if (data.ok) showToast('✅ آپلود شد، برای همه پخش میشه');
+  } catch (e) {
+    showToast('❌ خطا در آپلود');
+  }
+});
+
+connect();
+</script>
+</body>
+</html>
